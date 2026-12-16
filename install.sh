@@ -3,6 +3,7 @@
 # Antigravity are present:
 # AGENTS.md as the profile-level instructions, skills/common always, and any other
 # skills/<group> you opt into (running that group's setup.sh, if it has one).
+# For Claude Code it also installs hooks/*.mjs as PreToolUse hooks (needs node).
 #
 # Works on Linux, WSL, and native Windows via Git Bash.
 #
@@ -26,7 +27,7 @@ for arg in "$@"; do
     --dry-run)   DRY_RUN=1 ;;
     --no-backup) BACKUP=0 ;;
     --windows)   WITH_WINDOWS=1 ;;
-    -h|--help)   sed -n '2,11p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
+    -h|--help)   sed -n '2,13p' "${BASH_SOURCE[0]}" | cut -c3-; exit 0 ;;
     *)           echo "unknown option: $arg" >&2; exit 2 ;;
   esac
 done
@@ -74,6 +75,42 @@ install_skills() {
   fi
 }
 
+native_path() {
+  if command -v cygpath >/dev/null; then cygpath -m "$1"
+  elif [[ $1 == /mnt/* ]] && command -v wslpath >/dev/null; then wslpath -m "$1"
+  else printf '%s' "$1"
+  fi
+}
+
+install_claude_hooks() {
+  local claude="$1" hook
+  if ! command -v node >/dev/null; then
+    echo "  skipped     Claude hooks (no node)"
+    return
+  fi
+  for hook in "$ROOT/hooks"/*.mjs; do
+    local dest="$claude/hooks/$(basename "$hook")"
+    if [[ $DRY_RUN -eq 1 ]]; then
+      echo "  would hook  -> $dest"
+      continue
+    fi
+    mkdir -p "$claude/hooks"
+    cp "$hook" "$dest"
+    node - "$claude/settings.json" "node \"$(native_path "$dest")\"" "$(basename "$hook")" <<'JS'
+const fs = require('fs');
+const [file, command, name] = process.argv.slice(2);
+const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+const pre = ((settings.hooks ??= {}).PreToolUse ??= []).filter(
+  (entry) => !entry.hooks?.some((hook) => hook.command?.includes(name)),
+);
+pre.push({ matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command }] });
+settings.hooks.PreToolUse = pre;
+fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n');
+JS
+    echo "  hooked      -> $dest"
+  done
+}
+
 has_tool() {
   [[ -d "$1" ]] && return 0
   echo "  skipped     $2 (no $1)"
@@ -87,6 +124,7 @@ install_for_home() {
   if has_tool "$home/.claude" "Claude Code"; then
     install_to "$home/.claude/CLAUDE.md"
     install_skills "$home/.claude/skills"
+    install_claude_hooks "$home/.claude"
   fi
   if has_tool "$home/.codex" "Codex"; then
     install_to "$home/.codex/AGENTS.md"
