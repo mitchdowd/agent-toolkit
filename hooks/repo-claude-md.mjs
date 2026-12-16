@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
-const MAX_INLINE_CHARS = 9000;
+const MAX_INLINE_CHARS = 50000;
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
 const file = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
