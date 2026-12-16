@@ -83,31 +83,50 @@ native_path() {
 }
 
 install_claude_hooks() {
-  local claude="$1" hook
-  if ! command -v node >/dev/null; then
-    echo "  skipped     Claude hooks (no node)"
+  local claude="$1" hook runtime=node
+  [[ $claude == /mnt/* ]] && runtime=node.exe
+  if ! command -v node >/dev/null || ! command -v "$runtime" >/dev/null; then
+    echo "  skipped     Claude hooks (no $runtime)"
     return
   fi
   for hook in "$ROOT/hooks"/*.mjs; do
     local dest="$claude/hooks/$(basename "$hook")"
     if [[ $DRY_RUN -eq 1 ]]; then
-      echo "  would hook  -> $dest"
+      echo "  would hook  -> $dest (and register it in $claude/settings.json)"
       continue
     fi
     mkdir -p "$claude/hooks"
     cp "$hook" "$dest"
-    node - "$claude/settings.json" "node \"$(native_path "$dest")\"" "$(basename "$hook")" <<'JS'
+    if node - "$claude/settings.json" "node \"$(native_path "$dest")\"" "$(basename "$hook")" "$BACKUP" <<'JS'
 const fs = require('fs');
-const [file, command, name] = process.argv.slice(2);
-const settings = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {};
+const [file, command, name, backup] = process.argv.slice(2);
+const before = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').replace(/^﻿/, '') : '';
+let settings;
+try {
+  settings = before.trim() ? JSON.parse(before) : {};
+} catch {
+  process.exit(3);
+}
 const pre = ((settings.hooks ??= {}).PreToolUse ??= []).filter(
   (entry) => !entry.hooks?.some((hook) => hook.command?.includes(name)),
 );
 pre.push({ matcher: 'Read|Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command }] });
 settings.hooks.PreToolUse = pre;
-fs.writeFileSync(file, JSON.stringify(settings, null, 2) + '\n');
+const after = JSON.stringify(settings, null, 2) + '\n';
+if (after === before) process.exit(0);
+if (backup === '1' && before) {
+  const stamp = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
+  fs.copyFileSync(file, `${file}.bak-${stamp}`);
+  console.log(`  backed up   -> ${file}.bak-${stamp}`);
+}
+fs.writeFileSync(`${file}.tmp`, after);
+fs.renameSync(`${file}.tmp`, file);
 JS
-    echo "  hooked      -> $dest"
+    then
+      echo "  hooked      -> $dest"
+    else
+      echo "  skipped     registering $(basename "$hook"): $claude/settings.json couldn't be updated (invalid JSON?)"
+    fi
   done
 }
 
